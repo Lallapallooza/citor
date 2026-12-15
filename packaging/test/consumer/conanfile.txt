@@ -1,5 +1,5 @@
 [requires]
-citor/0.6.6
+citor/0.6.7
 
 [generators]
 CMakeDeps

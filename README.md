@@ -14,7 +14,7 @@
 
 | | |
 |---|---|
-| Version | `0.6.6` |
+| Version | `0.6.7` |
 | Distribution | header-only |
 | CMake target | `citor::citor` (INTERFACE) |
 | Tested in CI | Linux x86_64 and arm64; macOS arm64; Windows x86_64 |
@@ -62,7 +62,7 @@ Both `pool.parallelFor(...)` and the free CPO `citor::parallelFor` are public su
 To install citor, copy the [single header](#1-drop-in-single-header-zero-build-system) into your project, or use CPM:
 
 ```cmake
-CPMAddPackage("gh:Lallapallooza/citor#v0.6.6")
+CPMAddPackage("gh:Lallapallooza/citor#v0.6.7")
 target_link_libraries(my_app PRIVATE citor::citor)
 ```
 
@@ -273,7 +273,7 @@ Pick whichever path matches your project's existing dependency story.
 
 ```bash
 curl -L -o third_party/citor.hpp \
-  https://raw.githubusercontent.com/Lallapallooza/citor/v0.6.6/single_include/citor.hpp
+  https://raw.githubusercontent.com/Lallapallooza/citor/v0.6.7/single_include/citor.hpp
 ```
 
 ```cpp
@@ -291,7 +291,7 @@ Compile with any C++20 toolchain:
 include(FetchContent)
 FetchContent_Declare(citor
   GIT_REPOSITORY https://github.com/Lallapallooza/citor.git
-  GIT_TAG        v0.6.6)
+  GIT_TAG        v0.6.7)
 FetchContent_MakeAvailable(citor)
 
 target_link_libraries(my_app PRIVATE citor::citor)
@@ -300,7 +300,7 @@ target_link_libraries(my_app PRIVATE citor::citor)
 ### 3. CPM
 
 ```cmake
-CPMAddPackage("gh:Lallapallooza/citor#v0.6.6")
+CPMAddPackage("gh:Lallapallooza/citor#v0.6.7")
 target_link_libraries(my_app PRIVATE citor::citor)
 ```
 
@@ -316,8 +316,8 @@ Point vcpkg at this repo's `packaging/vcpkg/ports/` directory.
 ### 5. Conan (Conan 2.x)
 
 ```bash
-conan create packaging/conan --version 0.6.6
-conan install --requires=citor/0.6.6 --build=missing
+conan create packaging/conan --version 0.6.7
+conan install --requires=citor/0.6.7 --build=missing
 ```
 
 The recipe is `package_type = "header-library"`, `no_copy_source = True`, `package_id().clear()`.
@@ -331,7 +331,7 @@ sudo cmake --install build
 ```
 
 ```cmake
-find_package(citor 0.6.6 REQUIRED)
+find_package(citor 0.6.7 REQUIRED)
 target_link_libraries(my_app PRIVATE citor::citor)
 ```
 
