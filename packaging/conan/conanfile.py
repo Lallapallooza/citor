@@ -17,7 +17,7 @@ from conan.tools.layout import basic_layout
 
 class CitorConan(ConanFile):
     name = "citor"
-    version = "0.6.5"
+    version = "0.6.6"
     license = "MIT"
     homepage = "https://github.com/Lallapallooza/citor"
     url = "https://github.com/Lallapallooza/citor"
