@@ -2,13 +2,13 @@
 
 # citor
 
-> Header-only C++20 thread pool with sub-microsecond dispatch on Linux x86_64. Eight cooperating primitives, decentralized per-slot done-epoch barriers, Chase-Lev work-stealing, per-CCD arenas. MIT.
+> citor is a header-only C++20 thread pool for short parallel regions. It runs on Linux, macOS, and Windows. Dispatch takes less than a microsecond on Linux x86_64. MIT license.
 
 [![ci](https://github.com/Lallapallooza/citor/actions/workflows/ci.yml/badge.svg)](https://github.com/Lallapallooza/citor/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Lallapallooza/citor?sort=semver)](https://github.com/Lallapallooza/citor/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](https://en.cppreference.com/w/cpp/20)
-![Platform](https://img.shields.io/badge/platform-linux%20%7C%20windows-lightgrey)
+![Platform](https://img.shields.io/badge/platform-linux%20%7C%20macos%20%7C%20windows-lightgrey)
 [![Conventional Commits](https://img.shields.io/badge/conventional%20commits-1.0.0-yellow.svg)](https://www.conventionalcommits.org/)
 [![pre-commit](https://img.shields.io/badge/pre--commit-enabled-brightgreen)](https://github.com/pre-commit/pre-commit)
 
@@ -17,24 +17,71 @@
 | Version | `0.6.6` |
 | Distribution | header-only |
 | CMake target | `citor::citor` (INTERFACE) |
-| Validated target | Linux x86_64; Windows x86_64 |
-| Compilers | GCC 14 + Clang 19 (Linux, primary matrix); Clang 18 (sanitizer + packaging jobs). MSVC 2022 (Windows). All CI-backed. |
+| Tested in CI | Linux x86_64 and arm64; macOS arm64; Windows x86_64 |
+| Latency validated on | Linux x86_64 (single-CCD Zen) |
+| Compilers | GCC 14 + Clang 19 (Linux x86_64, primary matrix); Clang 18 (Linux arm64, sanitizer + packaging jobs). Apple Clang 21 (macOS). MSVC 2022 (Windows). All CI-backed. |
 | C++ standard | C++20 |
 | Runtime deps | `Threads::Threads` / pthread |
 | License | MIT |
 
 The name comes from Latin *cito* ("swiftly, quickly").
 
+citor is for code that starts a parallel region many times each second. Examples are a game tick, an audio block, a simulation step, and a batch of queries. Such a region can be only microseconds long. For each region, a thread pool must wake its workers and then wait for them. This dispatch cost can be larger than the work itself.
+
+In citor, the calling thread does part of the work in every call. A small job can run on the calling thread only, and then no worker wakes. On one Zen 5 CCD, an empty `parallelFor` call can return in less than a microsecond. A CCD is a group of cores that share one L3 cache.
+
+The pool has eight primitives. Its design uses a done-epoch barrier in each slot, Chase-Lev work-stealing, and one arena per CCD.
+
+## Quick start
+
+```cpp
+#include <citor/hints.h>
+#include <citor/thread_pool.h>
+
+#include <vector>
+
+int main() {
+  citor::ThreadPool pool(/*participants=*/8);
+
+  std::vector<int> data(1'000'000, 1);
+
+  pool.parallelFor<citor::HintsDefaults>(
+      0, data.size(),
+      [&](std::size_t lo, std::size_t hi) {
+        for (std::size_t i = lo; i < hi; ++i) {
+          data[i] *= 2;
+        }
+      });
+}
+```
+
+The producer is slot 0; with one participant the call collapses to an inline loop and never wakes a worker. The body lives on the producer's stack for the call.
+
+Both `pool.parallelFor(...)` and the free CPO `citor::parallelFor` are public surfaces. See [Public API shape](#public-api-shape) for when each is the right spelling.
+
+To install citor, copy the [single header](#1-drop-in-single-header-zero-build-system) into your project, or use CPM:
+
+```cmake
+CPMAddPackage("gh:Lallapallooza/citor#v0.6.6")
+target_link_libraries(my_app PRIVATE citor::citor)
+```
+
+[Install](#install) describes the other ways: CMake `FetchContent`, vcpkg, Conan, and a system install.
+
+[![empty fan-out](docs/charts/family_empty_geomean.svg)](docs/charts/family_empty_geomean.svg)
+
+Each bar shows how many times faster citor is than one other pool. The workload is `parallelFor` with an empty body, so the chart compares dispatch cost only. A bar is the geometric mean over all empty-body benchmarks. The numbers are from one run on one Zen 5 CCD: a Ryzen 9 9950X3D with `taskset -c 0-15`. [Performance shape](#performance-shape) shows the other workloads, and the cases where citor loses.
+
 ---
 
 ## Table of contents
 
+- [Quick start](#quick-start)
 - [What citor is](#what-citor-is)
 - [Hard contract](#hard-contract)
 - [vs other thread pools](#vs-other-thread-pools)
 - [Performance shape](#performance-shape)
 - [Install](#install)
-- [Quick start](#quick-start)
 - [Public API shape](#public-api-shape)
 - [ThreadPool lifecycle](#threadpool-lifecycle)
 - [Primitives](#primitives)
@@ -97,7 +144,7 @@ These points are API contract, not implementation trivia.
 - **Concurrent producers are safe.** Two threads calling primitives on the same pool serialize through the dispatch lease. `Hints::priority` arbitrates: `Latency` jumps the queue, `Background` yields. Single-producer pools never see priority effects.
 - **Cancellation is cooperative.** A stop request is observed at primitive-defined boundaries, not by preempting a running body. Void-returning primitives early-return on stop; only `parallelReduce` throws (`cancelled_value_exception<T>` carrying the deterministic partial).
 - **Nested parallelism is safe everywhere.** `parallelFor` and `forkJoin` have first-class same-pool nested paths (children land on the calling worker's deque). Other synchronous primitives detect same-pool reentrancy and fall through to inline-on-caller; safe, but the inner call runs single-threaded.
-- **Performance target is single-CCD Zen with physical-core pinning.** The dispatch hot path, steal probe, pinning policy, and cluster machinery are shaped for Zen 4 / Zen 5 hosts where workers fit inside one CCD's shared L3. Multi-CCD AMD servers (Genoa, Turin), Intel mesh CPUs (Sapphire Rapids, Granite Rapids), and unpinned configurations build and pass the test suite, but the dispatch path is not yet tuned for those topologies; see [Future work](#future-work) for the open items.
+- **Performance target is single-CCD Zen with physical-core pinning.** The dispatch hot path, steal probe, pinning policy, and cluster machinery are shaped for Zen 4 / Zen 5 hosts where workers fit inside one CCD's shared L3. Multi-CCD AMD servers (Genoa, Turin), Intel mesh CPUs (Sapphire Rapids, Granite Rapids), arm64 hosts (Linux, Apple Silicon), and unpinned configurations build and pass the test suite, but the dispatch path is not yet tuned for those topologies; see [Future work](#future-work) for the open items.
 
 ## vs other thread pools
 
@@ -287,33 +334,6 @@ sudo cmake --install build
 find_package(citor 0.6.6 REQUIRED)
 target_link_libraries(my_app PRIVATE citor::citor)
 ```
-
-## Quick start
-
-```cpp
-#include <citor/hints.h>
-#include <citor/thread_pool.h>
-
-#include <vector>
-
-int main() {
-  citor::ThreadPool pool(/*participants=*/8);
-
-  std::vector<int> data(1'000'000, 1);
-
-  pool.parallelFor<citor::HintsDefaults>(
-      0, data.size(),
-      [&](std::size_t lo, std::size_t hi) {
-        for (std::size_t i = lo; i < hi; ++i) {
-          data[i] *= 2;
-        }
-      });
-}
-```
-
-The producer is slot 0; with one participant the call collapses to an inline loop and never wakes a worker. The body lives on the producer's stack for the call.
-
-Both `pool.parallelFor(...)` and the free CPO `citor::parallelFor` are public surfaces. See [Public API shape](#public-api-shape) for when each is the right spelling.
 
 ## Public API shape
 
@@ -1217,6 +1237,15 @@ As of May 2026 citor tops the suite's recursive fork-join summary on the maintai
 ## Supported targets
 
 - **Linux x86_64 (CI)**: Ubuntu 24.04 with GCC 14 and Clang 19 in the primary matrix; Clang 18 in the ASan/UBSan, TSan smoke, and packaging jobs. C++20. Every push on `main` runs the GTest suite, ASan + UBSan, TSan smoke, clang-tidy (diff-gated), and pre-commit hooks via `.github/workflows/ci.yml`. The latency contract is validated only on this configuration.
+- **Linux arm64 (CI)**: Ubuntu 24.04 with Clang 18 on GitHub's `ubuntu-24.04-arm` runners. The `linux-arm64-clang-18` job builds the tree and runs the GTest suite. This target uses the same futex and sysfs code as Linux x86_64. The arm64 CPU is weakly ordered, so this job can find memory-order bugs that x86_64 hides. Latency numbers are not validated here.
+- **macOS arm64 (CI)**: macOS 26 with Apple Clang and libc++ on GitHub's `macos-26` runners. The runner image sets the Apple Clang version, which was 21.0 in December 2026. The `macos-26-apple-clang` job builds the tree and runs the GTest suite. macOS has no futex and no sysfs, so this port uses generic code:
+
+  - Workers park on a process-local `std::mutex` and `std::condition_variable`.
+  - citor does not pin threads.
+  - Topology detection reports one CCD that holds every core, so `PoolGroup::global()` has one arena.
+  - citor does not distinguish performance cores from efficiency cores.
+
+  Latency numbers are not validated here.
 - **Windows x86_64 (CI)**: Windows Server 2022 with MSVC 17 2022, `/std:c++20`. The `windows-msvc-2022` job builds the tree and runs the GTest suite. Latency numbers are not validated here; treat dispatch-floor measurements on Windows as indicative. The port maps each Linux primitive to its Win32 counterpart:
 
   | concern               | Win32 API                                              |
@@ -1239,7 +1268,7 @@ As of May 2026 citor tops the suite's recursive fork-join summary on the maintai
   | CMake `FetchContent`               | `packaging-fetchcontent`     |
   | CPM                                | `packaging-cpm`              |
   | vcpkg overlay                      | not covered in CI |
-- **Kernel**: Linux 6.x with `futex` and sysfs `cpu/cpuX/cache/index*` for the CI configuration. Windows 8+ for the Windows port (`WaitOnAddress` lives in `Synchronization.lib`).
+- **Kernel**: Linux 6.x with `futex` and sysfs `cpu/cpuX/cache/index*` for the CI configuration. Windows 8+ for the Windows port (`WaitOnAddress` lives in `Synchronization.lib`). The macOS port uses only pthreads and the C++ standard library.
 
 Implementation notes for non-validated paths:
 
