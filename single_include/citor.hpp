@@ -3254,8 +3254,9 @@ inline long futexWaitPrivate(std::atomic<std::uint32_t> *addr,
 ///
 /// Pass `INT_MAX` for |n| to broadcast (the shutdown path does this). Every
 /// wake on the pool's `futexWord` is paired with a release-store on the
-/// source-of-truth state the parked thread is about to re-check; `futexWord`
-/// itself remains relaxed.
+/// source-of-truth state the parked thread is about to re-check. The
+/// `futexWord` bump that precedes the wake is a release-store too; the parking
+/// thread's acquire load of its token pairs with it.
 ///
 /// |addr| identifies the wait queue. |n| caps how many waiters to wake.
 /// Returns the number of waiters actually woken, or a negative value on
@@ -5009,6 +5010,9 @@ inline Topology detectTopology() {
   // per-CPU sibling mapping while walking sysfs so callers can route
   // slot 1 to the producer's SMT sibling without re-reading sysfs.
   std::vector<bool> consumed(topo.logicalCount, false);
+  // Set once any sysfs CPU list is readable. Stays false on hosts with no
+  // sysfs at all (macOS, BSDs, sandboxes that hide `/sys`).
+  bool sysfsSeen = false;
   for (const std::uint32_t cpu : allowed) {
     if (cpu >= consumed.size() || consumed[cpu]) {
       continue;
@@ -5020,6 +5024,7 @@ inline Topology detectTopology() {
                                      std::to_string(cpu) +
                                      "/topology/thread_siblings_list";
     const std::vector<std::uint32_t> siblings = readCpuList(siblingsPath);
+    sysfsSeen = sysfsSeen || !siblings.empty();
     for (const std::uint32_t sib : siblings) {
       if (sib < consumed.size()) {
         consumed[sib] = true;
@@ -5059,9 +5064,17 @@ inline Topology detectTopology() {
                                std::to_string(cpu) +
                                "/cache/index3/shared_cpu_list";
     std::vector<std::uint32_t> shared = readCpuList(l3Path);
+    sysfsSeen = sysfsSeen || !shared.empty();
     if (shared.empty()) {
-      // Either sysfs is absent or this CPU has no L3; emit a singleton group.
-      shared.push_back(cpu);
+      if (sysfsSeen) {
+        // sysfs is present but this CPU has no L3; emit a singleton group.
+        shared.push_back(cpu);
+      } else {
+        // No sysfs at all, so there is no cache topology to group by: every
+        // physical core joins one synthetic CCD. Singleton groups here would
+        // make `PoolGroup` build one single-thread arena per CPU.
+        shared = topo.physicalCores;
+      }
     }
 
     std::vector<std::uint32_t> physicalInGroup;
@@ -6511,8 +6524,16 @@ inline void workerMainLoop(WorkerState &self, PoolControl &control) noexcept {
     // wait. The double-check closes the lost-wakeup race: if a wake
     // happens between reading the token and the syscall, the kernel
     // returns EAGAIN immediately because the token's value moved.
+    //
+    // The token load must be acquire. The producer release-stores the
+    // mailbox and then `futexWord`, so an acquire load that observes the
+    // bumped word guarantees the mailbox re-check below sees that publish.
+    // A relaxed load carries no such ordering: a weakly ordered CPU (arm64)
+    // can pair the new token with a stale mailbox, and the worker then
+    // parks on a word the kernel finds unchanged, after the wake has
+    // already fired.
     const std::uint32_t parkToken =
-        control.futexWord.load(std::memory_order_relaxed);
+        control.futexWord.load(std::memory_order_acquire);
     const std::uint64_t recheckMb =
         self.mailbox.load(std::memory_order_acquire);
     if (recheckMb != lastSeenMailbox) {
@@ -12280,7 +12301,7 @@ private:
   ///    `activeJob`.
   /// 4. Release-store the new `generation`; this is the publish edge
   ///    workers acquire.
-  /// 5. Bump `futexWord` (relaxed) and broadcast `FUTEX_WAKE_PRIVATE` to
+  /// 5. Bump `futexWord` (release) and broadcast `FUTEX_WAKE_PRIVATE` to
   ///    every parked worker.
   /// 6. Producer participates as slot 0 by running its share of the job
   ///    inline.

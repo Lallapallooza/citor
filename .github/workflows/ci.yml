@@ -287,6 +287,115 @@ jobs:
         # multi-config VS generator; ctest finds them automatically.
         run: ctest --test-dir build -C Release --output-on-failure -j
 
+  macos-apple-clang:
+    name: macos-26-apple-clang
+    # The only job that compiles and runs the generic `#else` branches:
+    # condvar parking in `detail/futex_park.h`, `std::thread` workers, no
+    # affinity. Every other job takes the Linux or the Windows path, so
+    # without this one a change to the fallback is never built. Also the
+    # only libc++ row. `macos-26` is an Apple Silicon (arm64) runner.
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      # No toolchain step: the image ships Apple Clang, CMake and Ninja.
+
+      - name: CPM source cache
+        uses: actions/cache@v4
+        with:
+          # Path must match `CPM_SOURCE_CACHE` env in the Configure step
+          # below; otherwise the cache action saves/restores an empty home
+          # directory and CPM repopulates the workspace path every run.
+          path: ${{ github.workspace }}/.cache/CPM
+          key: cpm-${{ runner.os }}-${{ hashFiles('cmake/CPM.cmake', 'cmake/GTestDep.cmake') }}
+          restore-keys: |
+            cpm-${{ runner.os }}-
+
+      - name: ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: macos-ci
+          max-size: 500M
+
+      - name: Configure
+        env:
+          CPM_SOURCE_CACHE: ${{ github.workspace }}/.cache/CPM
+        # Bench must be switched off explicitly: it defaults to ON for a
+        # top-level configure outside Windows, and its peer-pool CPM pulls
+        # are wired for Linux only. `Release` so the tests run the optimised
+        # codegen, which is where arm64's weak memory ordering shows.
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCITOR_BUILD_BENCHMARK=OFF \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        run: cmake --build build -j
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -j
+
+  linux-arm64:
+    name: linux-arm64-clang-18
+    # Same futex and affinity paths as the x86 Linux jobs, on a weakly
+    # ordered CPU. x86 is TSO, so a missing acquire/release pair in the
+    # lock-free paths can pass every x86 job and still be wrong; this row
+    # is where it surfaces on the production parking path. Tests only: no
+    # bench (the x86 clang-19 row is its supported toolchain) and no tidy
+    # (the same row owns it).
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      CC: clang-18
+      CXX: clang++-18
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 ninja-build
+
+      - name: CPM source cache
+        uses: actions/cache@v4
+        with:
+          # Path must match `CPM_SOURCE_CACHE` env in the Configure step
+          # below; otherwise the cache action saves/restores an empty home
+          # directory and CPM repopulates the workspace path every run.
+          # Shares the x86 Linux key on purpose: the cache holds sources
+          # only, so it is architecture independent.
+          path: ${{ github.workspace }}/.cache/CPM
+          key: cpm-${{ runner.os }}-${{ hashFiles('cmake/CPM.cmake', 'cmake/GTestDep.cmake') }}
+          restore-keys: |
+            cpm-${{ runner.os }}-
+
+      - name: ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: linux-arm64-ci
+          max-size: 500M
+
+      - name: Configure
+        env:
+          CPM_SOURCE_CACHE: ${{ github.workspace }}/.cache/CPM
+        # `Release` for the same reason as the macOS row: reordering bugs
+        # need the optimised codegen to show.
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCITOR_BUILD_BENCHMARK=OFF \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        run: cmake --build build -j
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -j
+
   tsan-smoke:
     name: tsan (smoke)
     runs-on: ubuntu-24.04

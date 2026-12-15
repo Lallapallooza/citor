@@ -336,8 +336,16 @@ inline void workerMainLoop(WorkerState &self, PoolControl &control) noexcept {
     // wait. The double-check closes the lost-wakeup race: if a wake
     // happens between reading the token and the syscall, the kernel
     // returns EAGAIN immediately because the token's value moved.
+    //
+    // The token load must be acquire. The producer release-stores the
+    // mailbox and then `futexWord`, so an acquire load that observes the
+    // bumped word guarantees the mailbox re-check below sees that publish.
+    // A relaxed load carries no such ordering: a weakly ordered CPU (arm64)
+    // can pair the new token with a stale mailbox, and the worker then
+    // parks on a word the kernel finds unchanged, after the wake has
+    // already fired.
     const std::uint32_t parkToken =
-        control.futexWord.load(std::memory_order_relaxed);
+        control.futexWord.load(std::memory_order_acquire);
     const std::uint64_t recheckMb =
         self.mailbox.load(std::memory_order_acquire);
     if (recheckMb != lastSeenMailbox) {
