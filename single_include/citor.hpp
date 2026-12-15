@@ -9732,85 +9732,87 @@ private:
         }
         std::vector<detail::KahanPair> partials(nChunks);
         return runWithPartials(partials, nChunks);
-      }
-
-      // Kahan path: accumulate per chunk into a KahanPair then
-      // compensate-combine across chunks. The user's combine is treated as `+`;
-      // for non-additive Kahan use cases the caller picks FixedBlockOrder
-      // instead. The completion flag lives on the same padded line as the
-      // partial so workers writing different chunks never share a cache line.
-      struct alignas(kCacheLine) KahanSlot {
-        detail::KahanPair value{};
-        std::uint8_t done = 0;
-      };
-
-      auto runWithPartials = [&](auto &partials,
-                                 std::size_t partialCount) -> T {
-        auto bodyWrapper = [&](std::size_t blockId, std::size_t lo,
-                               std::size_t hi) {
-          const T mapped = map(lo, hi);
-          partials[blockId].value = detail::kahanAdd(
-              detail::KahanPair{}, static_cast<double>(mapped));
-          partials[blockId].done = 1;
+      } else {
+        // Kahan path: accumulate per chunk into a KahanPair then
+        // compensate-combine across chunks. The user's combine is treated as
+        // `+`; for non-additive Kahan use cases the caller picks
+        // FixedBlockOrder instead. The completion flag lives on the same padded
+        // line as the partial so workers writing different chunks never share a
+        // cache line.
+        struct alignas(kCacheLine) KahanSlot {
+          detail::KahanPair value{};
+          std::uint8_t done = 0;
         };
-        dispatchReduceJobTyped<HintsT>(first, last, bodyWrapper, std::move(tok),
-                                       participants, chunk, nChunks);
 
-        if constexpr (!kCancellationActive) {
-          std::size_t step = 1;
-          while (step < partialCount) {
-            const std::size_t stride = step * 2U;
-            for (std::size_t i = 0; i + step < partialCount; i += stride) {
-              partials[i].value = detail::kahanCombine(
-                  partials[i].value, partials[i + step].value);
+        auto runWithPartials = [&](auto &partials,
+                                   std::size_t partialCount) -> T {
+          auto bodyWrapper = [&](std::size_t blockId, std::size_t lo,
+                                 std::size_t hi) {
+            const T mapped = map(lo, hi);
+            partials[blockId].value = detail::kahanAdd(
+                detail::KahanPair{}, static_cast<double>(mapped));
+            partials[blockId].done = 1;
+          };
+          dispatchReduceJobTyped<HintsT>(first, last, bodyWrapper,
+                                         std::move(tok), participants, chunk,
+                                         nChunks);
+
+          if constexpr (!kCancellationActive) {
+            std::size_t step = 1;
+            while (step < partialCount) {
+              const std::size_t stride = step * 2U;
+              for (std::size_t i = 0; i + step < partialCount; i += stride) {
+                partials[i].value = detail::kahanCombine(
+                    partials[i].value, partials[i + step].value);
+              }
+              step = stride;
             }
-            step = stride;
+            const auto treeT = static_cast<T>(partials.front().value.sum);
+            return combine(std::move(init), treeT);
           }
-          const auto treeT = static_cast<T>(partials.front().value.sum);
-          return combine(std::move(init), treeT);
-        }
 
-        // Single pass over `partials[]`: collect completed chunks into `flat[]`
-        // and remember whether any chunk was missed in one cache-line walk
-        // instead of two.
-        std::vector<detail::KahanPair> flat;
-        flat.reserve(partialCount);
-        bool anyMissed = false;
-        for (std::size_t i = 0; i < partialCount; ++i) {
-          if (partials[i].done != 0U) {
-            flat.push_back(partials[i].value);
-          } else {
-            anyMissed = true;
+          // Single pass over `partials[]`: collect completed chunks into
+          // `flat[]` and remember whether any chunk was missed in one
+          // cache-line walk instead of two.
+          std::vector<detail::KahanPair> flat;
+          flat.reserve(partialCount);
+          bool anyMissed = false;
+          for (std::size_t i = 0; i < partialCount; ++i) {
+            if (partials[i].done != 0U) {
+              flat.push_back(partials[i].value);
+            } else {
+              anyMissed = true;
+            }
+          }
+          // Empty partials (every chunk cancelled before completing): return
+          // |init| unchanged via the cancelled-value exception. We do NOT
+          // combine `init` with `T{}` because the user |combine| is not
+          // required to satisfy `combine(x, T{}) == x`.
+          if (flat.empty()) {
+            throw cancelled_value_exception<T>(std::move(init));
+          }
+          const detail::KahanPair treeResult = detail::pairwiseTreeCombine(
+              flat, [](detail::KahanPair a, detail::KahanPair b) {
+                return detail::kahanCombine(a, b);
+              });
+          const auto treeT = static_cast<T>(treeResult.sum);
+          T combined = combine(std::move(init), treeT);
+          if (anyMissed) {
+            throw cancelled_value_exception<T>(std::move(combined));
+          }
+          return combined;
+        };
+
+        if constexpr (sizeof(KahanSlot) * kReduceMaxChunks <=
+                      kReduceStackScratchBytes) {
+          if (nChunks <= kReduceMaxChunks) {
+            std::array<KahanSlot, kReduceMaxChunks> partials;
+            return runWithPartials(partials, nChunks);
           }
         }
-        // Empty partials (every chunk cancelled before completing): return
-        // |init| unchanged via the cancelled-value exception. We do NOT
-        // combine `init` with `T{}` because the user |combine| is not
-        // required to satisfy `combine(x, T{}) == x`.
-        if (flat.empty()) {
-          throw cancelled_value_exception<T>(std::move(init));
-        }
-        const detail::KahanPair treeResult = detail::pairwiseTreeCombine(
-            flat, [](detail::KahanPair a, detail::KahanPair b) {
-              return detail::kahanCombine(a, b);
-            });
-        const auto treeT = static_cast<T>(treeResult.sum);
-        T combined = combine(std::move(init), treeT);
-        if (anyMissed) {
-          throw cancelled_value_exception<T>(std::move(combined));
-        }
-        return combined;
-      };
-
-      if constexpr (sizeof(KahanSlot) * kReduceMaxChunks <=
-                    kReduceStackScratchBytes) {
-        if (nChunks <= kReduceMaxChunks) {
-          std::array<KahanSlot, kReduceMaxChunks> partials;
-          return runWithPartials(partials, nChunks);
-        }
+        std::vector<KahanSlot> partials(nChunks);
+        return runWithPartials(partials, nChunks);
       }
-      std::vector<KahanSlot> partials(nChunks);
-      return runWithPartials(partials, nChunks);
     } else {
       if constexpr (!kCancellationActive) {
         auto runWithPartials = [&](auto &partials,
@@ -9847,87 +9849,88 @@ private:
         }
         std::vector<T> partials(nChunks);
         return runWithPartials(partials, nChunks);
-      }
-
-      // The chunk-id pairwise tree runs for every determinism mode, so
-      // FixedBlockOrder is bit-identical across worker counts whatever the
-      // caller's combine does.
-      struct alignas(kCacheLine) Slot {
-        T value;
-        std::uint8_t done = 0;
-      };
-
-      auto runWithPartials = [&](auto &partials,
-                                 std::size_t partialCount) -> T {
-        auto bodyWrapper = [&](std::size_t blockId, std::size_t lo,
-                               std::size_t hi) {
-          partials[blockId].value = map(lo, hi);
-          partials[blockId].done = 1;
+      } else {
+        // The chunk-id pairwise tree runs for every determinism mode, so
+        // FixedBlockOrder is bit-identical across worker counts whatever the
+        // caller's combine does.
+        struct alignas(kCacheLine) Slot {
+          T value;
+          std::uint8_t done = 0;
         };
-        dispatchReduceJobTyped<HintsT>(first, last, bodyWrapper, std::move(tok),
-                                       participants, chunk, nChunks);
 
-        if constexpr (!kCancellationActive) {
+        auto runWithPartials = [&](auto &partials,
+                                   std::size_t partialCount) -> T {
+          auto bodyWrapper = [&](std::size_t blockId, std::size_t lo,
+                                 std::size_t hi) {
+            partials[blockId].value = map(lo, hi);
+            partials[blockId].done = 1;
+          };
+          dispatchReduceJobTyped<HintsT>(first, last, bodyWrapper,
+                                         std::move(tok), participants, chunk,
+                                         nChunks);
+
+          if constexpr (!kCancellationActive) {
+            auto wrappedCombine = [&combine](T a, T b) {
+              return combine(std::move(a), std::move(b));
+            };
+            std::size_t step = 1;
+            while (step < partialCount) {
+              const std::size_t stride = step * 2U;
+              for (std::size_t i = 0; i + step < partialCount; i += stride) {
+                partials[i].value =
+                    wrappedCombine(std::move(partials[i].value),
+                                   std::move(partials[i + step].value));
+              }
+              step = stride;
+            }
+            return combine(std::move(init), std::move(partials.front().value));
+          }
+
+          // Single pass over `partials[]`: collect completed chunks into
+          // `flat[]` and remember whether any chunk was missed in one
+          // cache-line walk instead of two.
+          std::vector<T> flat;
+          flat.reserve(partialCount);
+          bool anyMissed = false;
+          for (std::size_t i = 0; i < partialCount; ++i) {
+            if (partials[i].done != 0U) {
+              flat.push_back(std::move(partials[i].value));
+            } else {
+              anyMissed = true;
+            }
+          }
+          // Empty partials (every chunk cancelled): return |init| unchanged.
+          // See the Kahan branch above for why combining with `T{}` is unsafe
+          // for arbitrary user combiners.
+          if (flat.empty()) {
+            throw cancelled_value_exception<T>(std::move(init));
+          }
           auto wrappedCombine = [&combine](T a, T b) {
             return combine(std::move(a), std::move(b));
           };
-          std::size_t step = 1;
-          while (step < partialCount) {
-            const std::size_t stride = step * 2U;
-            for (std::size_t i = 0; i + step < partialCount; i += stride) {
-              partials[i].value =
-                  wrappedCombine(std::move(partials[i].value),
-                                 std::move(partials[i + step].value));
-            }
-            step = stride;
+          T treeResult = detail::pairwiseTreeCombine(flat, wrappedCombine);
+          T combined = combine(std::move(init), std::move(treeResult));
+          if (anyMissed) {
+            throw cancelled_value_exception<T>(std::move(combined));
           }
-          return combine(std::move(init), std::move(partials.front().value));
-        }
-
-        // Single pass over `partials[]`: collect completed chunks into `flat[]`
-        // and remember whether any chunk was missed in one cache-line walk
-        // instead of two.
-        std::vector<T> flat;
-        flat.reserve(partialCount);
-        bool anyMissed = false;
-        for (std::size_t i = 0; i < partialCount; ++i) {
-          if (partials[i].done != 0U) {
-            flat.push_back(std::move(partials[i].value));
-          } else {
-            anyMissed = true;
-          }
-        }
-        // Empty partials (every chunk cancelled): return |init| unchanged. See
-        // the Kahan branch above for why combining with `T{}` is unsafe for
-        // arbitrary user combiners.
-        if (flat.empty()) {
-          throw cancelled_value_exception<T>(std::move(init));
-        }
-        auto wrappedCombine = [&combine](T a, T b) {
-          return combine(std::move(a), std::move(b));
+          return combined;
         };
-        T treeResult = detail::pairwiseTreeCombine(flat, wrappedCombine);
-        T combined = combine(std::move(init), std::move(treeResult));
-        if (anyMissed) {
-          throw cancelled_value_exception<T>(std::move(combined));
-        }
-        return combined;
-      };
 
-      if constexpr (sizeof(Slot) * kReduceMaxChunks <=
-                    kReduceStackScratchBytes) {
-        if (nChunks <= kReduceMaxChunks) {
-          std::array<Slot, kReduceMaxChunks> partials;
-          return runWithPartials(partials, nChunks);
+        if constexpr (sizeof(Slot) * kReduceMaxChunks <=
+                      kReduceStackScratchBytes) {
+          if (nChunks <= kReduceMaxChunks) {
+            std::array<Slot, kReduceMaxChunks> partials;
+            return runWithPartials(partials, nChunks);
+          }
         }
+        // Default-construct via `resize`: `Slot::value` is read only when
+        // `done != 0`, so leaving `value` uninitialized for unused slots saves
+        // one fill-copy per chunk and drops the copy-constructible requirement
+        // on `T` for slot construction.
+        std::vector<Slot> partials;
+        partials.resize(nChunks);
+        return runWithPartials(partials, nChunks);
       }
-      // Default-construct via `resize`: `Slot::value` is read only when
-      // `done != 0`, so leaving `value` uninitialized for unused slots saves
-      // one fill-copy per chunk and drops the copy-constructible requirement
-      // on `T` for slot construction.
-      std::vector<Slot> partials;
-      partials.resize(nChunks);
-      return runWithPartials(partials, nChunks);
     }
   }
 
