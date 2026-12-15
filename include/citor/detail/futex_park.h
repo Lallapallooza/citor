@@ -70,8 +70,9 @@ inline long futexWaitPrivate(std::atomic<std::uint32_t> *addr,
 ///
 /// Pass `INT_MAX` for |n| to broadcast (the shutdown path does this). Every
 /// wake on the pool's `futexWord` is paired with a release-store on the
-/// source-of-truth state the parked thread is about to re-check; `futexWord`
-/// itself remains relaxed.
+/// source-of-truth state the parked thread is about to re-check. The
+/// `futexWord` bump that precedes the wake is a release-store too; the parking
+/// thread's acquire load of its token pairs with it.
 ///
 /// |addr| identifies the wait queue. |n| caps how many waiters to wake.
 /// Returns the number of waiters actually woken, or a negative value on

@@ -5771,7 +5771,7 @@ private:
   ///    `activeJob`.
   /// 4. Release-store the new `generation`; this is the publish edge
   ///    workers acquire.
-  /// 5. Bump `futexWord` (relaxed) and broadcast `FUTEX_WAKE_PRIVATE` to
+  /// 5. Bump `futexWord` (release) and broadcast `FUTEX_WAKE_PRIVATE` to
   ///    every parked worker.
   /// 6. Producer participates as slot 0 by running its share of the job
   ///    inline.
