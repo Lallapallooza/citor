@@ -26,8 +26,11 @@
 #include <synchapi.h>
 #pragma comment(lib, "Synchronization.lib")
 #else
+#include <array>              // IWYU pragma: keep
 #include <condition_variable> // IWYU pragma: keep
+#include <cstddef>            // IWYU pragma: keep
 #include <mutex>              // IWYU pragma: keep
+#include <new>                // IWYU pragma: keep
 #endif
 
 namespace citor::detail {
@@ -139,17 +142,27 @@ struct FutexFallbackState {
   std::condition_variable cv;
 };
 
-/// Access the singleton fallback condvar shared by every pool on the
-/// non-Linux / non-Windows hosts.
+/// Access the shared fallback parking state on targets outside Linux and
+/// Windows.
 ///
-/// The state is process-global; pool wake protocols always re-check the
-/// source-of-truth atomic after returning from a wait, so spurious wakeups
-/// across pools are safe.
+/// The state lives in immortal static storage initialized on first call and
+/// intentionally skips destruction at process exit. Any `ThreadPool` with
+/// static storage duration that was constructed before the first wait or wake
+/// call can therefore complete `futexWakePrivate` during static teardown
+/// without locking a destroyed `std::mutex`, matching the process lifetime of
+/// kernel futex tables on Linux and `WaitOnAddress` on Windows.
 ///
-/// Reference to the lazily-initialized fallback state.
+/// Callers always recheck their atomic generation counter after returning from
+/// a wait, so spurious wakeups across pools are safe.
+///
+/// Returns a reference to the shared fallback state.
 inline FutexFallbackState &futexFallbackState() noexcept {
-  static FutexFallbackState s;
-  return s;
+  alignas(FutexFallbackState) static std::array<std::byte,
+                                                sizeof(FutexFallbackState)>
+      storage{};
+  static auto *const state =
+      ::new (static_cast<void *>(storage.data())) FutexFallbackState();
+  return *state;
 }
 
 /// Generic fallback that mirrors the Linux `FUTEX_WAIT_PRIVATE` contract.
