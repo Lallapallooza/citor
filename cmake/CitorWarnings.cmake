@@ -21,12 +21,6 @@ if(MSVC)
             /permissive-
             /Zc:__cplusplus
             /Zc:preprocessor
-            # The headers carry [[gnu::cold]] / [[gnu::always_inline]] / ...
-            # attribute names. The standard says unknown namespaced
-            # attributes are ignored; MSVC's C5030 ("attribute is not
-            # recognized") fires anyway. Silence it; the GCC/clang build
-            # is the source of truth for inlining decisions.
-            /wd5030
             # C4324 ("structure was padded due to alignment specifier") is
             # the intended outcome of every `alignas(kCacheLine)` member.
             # MSVC fires it for each contended atomic; nearly 2000 hits

@@ -9,6 +9,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "citor/detail/attributes.h"
 #include "citor/detail/hints_traits.h"
 #include "citor/detail/job_descriptor.h"
 #include "citor/detail/worker_state.h"
@@ -22,7 +23,7 @@ namespace citor::detail {
 /// value `<currentGen` up to `currentGen`. Returns false when the slot is
 /// already at `>= currentGen` (i.e. another caller -- producer cold-collapse
 /// vs. the worker -- has already claimed this rank for the current dispatch).
-[[gnu::always_inline]] inline bool
+[[CITOR_ALWAYS_INLINE]] inline bool
 tryClaimRank(WorkerState &slot, std::uint64_t currentGen) noexcept {
   std::uint64_t expected = slot.claimedAt.load(std::memory_order_acquire);
   while (expected < currentGen) {
@@ -59,7 +60,7 @@ struct BlockClaim<Balance::StaticUniform> {
   /// the rank has run all of its statically assigned blocks. `|prevIdx|`
   /// is `kNoBlock` on the first call and the previously returned block id
   /// thereafter.
-  [[gnu::always_inline]] static std::size_t
+  [[CITOR_ALWAYS_INLINE]] static std::size_t
   next(JobDescriptor *desc, std::uint32_t rank, std::size_t prevIdx) noexcept {
     const std::size_t participants = desc->participants;
     const std::size_t blockCount = desc->blockCount;
@@ -79,7 +80,7 @@ struct BlockClaim<Balance::DynamicChunked> {
   /// the dispatch is drained. The first call (`|prevIdx| == kNoBlock`)
   /// claims the rank-indexed block without touching `desc->nextBlock`;
   /// subsequent calls drain the atomic tail.
-  [[gnu::always_inline]] static std::size_t
+  [[CITOR_ALWAYS_INLINE]] static std::size_t
   next(JobDescriptor *desc, std::uint32_t rank, std::size_t prevIdx) noexcept {
     const std::size_t blockCount = desc->blockCount;
     // Phase A: when this is the first call (`prevIdx == kNoBlock`) and `rank <
@@ -155,7 +156,7 @@ inline void runPartition(JobDescriptor &desc, std::uint32_t rank) noexcept {
 /// through the policy struct so the loop body inlines into the typed
 /// worker entry.
 template <Balance B>
-[[gnu::always_inline]] inline std::size_t
+[[CITOR_ALWAYS_INLINE]] inline std::size_t
 nextTypedBlock(JobDescriptor &desc, std::size_t blockCount,
                std::size_t participants, std::uint32_t rank,
                std::size_t prevIdx) noexcept {
@@ -251,9 +252,9 @@ inline void runPartitionTyped(JobDescriptor &desc, std::uint32_t rank,
 /// Legacy alias for the typed Static slot-0 runner. Existing call sites use
 /// this name.
 template <class FOp>
-[[gnu::always_inline]] inline void runStaticPartitionTyped(JobDescriptor &desc,
-                                                           std::uint32_t rank,
-                                                           FOp &fn) noexcept {
+[[CITOR_ALWAYS_INLINE]] inline void runStaticPartitionTyped(JobDescriptor &desc,
+                                                            std::uint32_t rank,
+                                                            FOp &fn) noexcept {
   runPartitionTyped<Balance::StaticUniform>(desc, rank, fn);
 }
 
@@ -262,7 +263,7 @@ template <class FOp>
 /// touch. Cancellation and exception checks are elided when `HintsT` and
 /// the body's noexcept-ness allow.
 template <class HintsT, class FOp>
-[[gnu::always_inline]] inline void
+[[CITOR_ALWAYS_INLINE]] inline void
 runSingleRankBlockTyped(JobDescriptor &desc, std::uint32_t rank, FOp &fn,
                         std::size_t blockCount, std::size_t chunk,
                         std::size_t first, std::size_t last) noexcept {
@@ -314,9 +315,9 @@ runSingleRankBlockTyped(JobDescriptor &desc, std::uint32_t rank, FOp &fn,
 /// runs the typed claim loop with cancellation and exception checks
 /// elided per `HintsT`.
 template <Balance B, class HintsT, class FOp>
-[[gnu::always_inline]] inline void runPartitionTypedHinted(JobDescriptor &desc,
-                                                           std::uint32_t rank,
-                                                           FOp &fn) noexcept {
+[[CITOR_ALWAYS_INLINE]] inline void runPartitionTypedHinted(JobDescriptor &desc,
+                                                            std::uint32_t rank,
+                                                            FOp &fn) noexcept {
   const std::size_t chunk = desc.chunk;
   const std::size_t first = desc.first;
   const std::size_t last = desc.last;
@@ -379,7 +380,7 @@ template <Balance B, class HintsT, class FOp>
 /// under a balanced contiguous partition of `|blockCount|` blocks across
 /// `|participants|` ranks. The first `|blockCount| % |participants|`
 /// ranks each get one extra block.
-[[gnu::always_inline]] inline std::pair<std::size_t, std::size_t>
+[[CITOR_ALWAYS_INLINE]] inline std::pair<std::size_t, std::size_t>
 contiguousRankBlockSpan(std::size_t blockCount, std::size_t participants,
                         std::uint32_t rank) noexcept {
   if (rank >= participants) [[unlikely]] {
@@ -399,7 +400,7 @@ contiguousRankBlockSpan(std::size_t blockCount, std::size_t participants,
 /// counter touch. Detects whether `|fn|` accepts a leading `blockId`
 /// argument and dispatches accordingly.
 template <class HintsT, class FOp>
-[[gnu::always_inline]] inline void
+[[CITOR_ALWAYS_INLINE]] inline void
 // The `kBodyNoexcept` branch dispatches the no-throw body without a `try`
 // block; the throwing branch wraps the call in `try` and stores the first
 // exception into the descriptor without escaping. Tidy cannot see through
@@ -470,7 +471,7 @@ runContiguousRankPartitionTypedCached(JobDescriptor &desc, std::uint32_t rank,
 /// that reads the partition parameters from `|desc|` directly. Used when
 /// the cached typed-for slot is not available (worker fallback paths).
 template <class HintsT, class FOp>
-[[gnu::always_inline]] inline void
+[[CITOR_ALWAYS_INLINE]] inline void
 runContiguousRankPartitionTyped(JobDescriptor &desc, std::uint32_t rank,
                                 FOp &fn) noexcept {
   const std::size_t chunk = desc.chunk;

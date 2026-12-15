@@ -39,6 +39,7 @@
 #include "citor/cpos/parallel_scan.h"
 #include "citor/cpos/run_plex.h"
 #include "citor/cpos/submit_detached.h"
+#include "citor/detail/attributes.h"
 #include "citor/detail/chain_state.h"
 #include "citor/detail/chase_lev_deque.h"
 #include "citor/detail/coherence_probe.h"
@@ -291,7 +292,7 @@ private:
 
   /// Waits until every worker recorded in |guard| has acknowledged, after
   /// which the calling thread may rewrite or release its descriptor.
-  [[gnu::cold, gnu::noinline]] static void
+  [[CITOR_COLD, CITOR_NOINLINE]] static void
   drainPendingColdStamps(ColdStampExitGuard &guard) noexcept {
     // Move the record out first: if the pool is gone this is the last
     // reference, and the mutex must outlive the lock below.
@@ -308,7 +309,7 @@ private:
   /// Records that a worker of this pool, cold-stamped by the calling thread,
   /// may read that thread's descriptor until it acknowledges. A record for a
   /// different pool is drained first so it is never dropped.
-  [[gnu::cold, gnu::noinline]] void noteColdStampForThread() const noexcept {
+  [[CITOR_COLD, CITOR_NOINLINE]] void noteColdStampForThread() const noexcept {
     auto &guard = coldStampGuardTls();
     if (guard.owner != m_coldStampOwner) {
       drainPendingColdStamps(guard);
@@ -328,7 +329,7 @@ private:
   /// (single-CPU mask) and leave it alone if so; otherwise save the current
   /// mask and pin to slot 0's reserved CPU. Idempotent per (thread, pool) via
   /// the TLS pool tag.
-  [[gnu::cold]] void autoPinProducerOnce() const noexcept {
+  [[CITOR_COLD]] void autoPinProducerOnce() const noexcept {
 #ifdef __linux__
     const std::uint32_t cpuId = producerCpu();
     if (cpuId == UINT32_MAX) {
@@ -439,7 +440,7 @@ private:
   /// per-template-instantiation cost showed up as TLS bloat across
   /// long-lived threads. The desc is type-erased (its `body` is a
   /// `FunctionRef`), so sharing across instantiations is safe.
-  [[gnu::always_inline]] static detail::JobDescriptor &
+  [[CITOR_ALWAYS_INLINE]] static detail::JobDescriptor &
   sharedParallelForDesc() noexcept {
     thread_local detail::JobDescriptor desc;
     return desc;
@@ -449,7 +450,7 @@ private:
   /// sharing rationale as `sharedParallelForDesc`; kept on a separate
   /// instance so reduce and `parallelFor` do not stomp each other when a
   /// chained call sequence reuses the cached `desc` between dispatches.
-  [[gnu::always_inline]] static detail::JobDescriptor &
+  [[CITOR_ALWAYS_INLINE]] static detail::JobDescriptor &
   sharedReduceDesc() noexcept {
     thread_local detail::JobDescriptor desc;
     return desc;
@@ -459,7 +460,7 @@ private:
   /// the cold pinner only on a pool transition. Used by every chunk==0
   /// primitive so the syscall fires once per (thread, pool) regardless of
   /// which primitive made the first call.
-  [[gnu::always_inline]] void
+  [[CITOR_ALWAYS_INLINE]] void
   ensureProducerPinnedForChunkZero() const noexcept {
     auto &state = autoPinTls();
     if (state.pool != static_cast<const void *>(this)) [[unlikely]] {
@@ -474,7 +475,7 @@ private:
   /// exited is skipped: its thread handle is no longer valid. The TLS record
   /// is cleared as well when the destroyer happens to be the producer, so a
   /// subsequent pool ctor on the same thread sees a clean state.
-  [[gnu::cold, gnu::noinline]] void autoPinRestoreIfOurs() const noexcept {
+  [[CITOR_COLD, CITOR_NOINLINE]] void autoPinRestoreIfOurs() const noexcept {
     {
       const std::scoped_lock<std::mutex> poolLock(m_autoPinMutex);
       if (m_autoPinProducer) {
@@ -1434,7 +1435,7 @@ public:
   /// NOLINTBEGIN(performance-unnecessary-value-param,
   /// clang-analyzer-core.StackAddressEscape)
   template <class HintsT, class F>
-  [[gnu::hot, gnu::flatten]] void
+  [[CITOR_HOT, CITOR_FLATTEN]] void
   parallelFor(std::size_t first, std::size_t last, F &&fn,
               CancellationToken tok = CancellationToken{}) {
     if (last <= first) {
@@ -2955,7 +2956,7 @@ private:
   /// defaults to `ceil(n / participants)` so each worker handles one
   /// contiguous block. `|oversubscribe|` selects 2x oversubscription
   /// (DynamicChunked) versus 1x (StaticUniform).
-  [[gnu::always_inline]] static void
+  [[CITOR_ALWAYS_INLINE]] static void
   fillBlockShape(detail::JobDescriptor &desc, std::size_t n,
                  std::size_t participants, std::size_t hintChunk,
                  bool oversubscribe = true) noexcept {
@@ -3494,7 +3495,7 @@ private:
   /// counter. Used by `runPlexParallel` to close a phase: the producer joins
   /// on every other slot's `done >= pStamp` before publishing the next phase
   /// (or before returning on a cancellation path).
-  [[gnu::always_inline]] static void
+  [[CITOR_ALWAYS_INLINE]] static void
   waitPlexSlotsReachStamp(detail::PlexState &state,
                           std::uint64_t pStamp) noexcept {
     for (std::uint32_t s = 1; s < state.participants; ++s) {
@@ -3710,7 +3711,7 @@ private:
   /// own copy. |State| must expose a `firstException` atomic of
   /// `exception_ptr*`.
   template <class State>
-  [[gnu::always_inline]] static void
+  [[CITOR_ALWAYS_INLINE]] static void
   captureFirstException(State &state) noexcept {
     auto *eptr =
         new (std::nothrow) std::exception_ptr(std::current_exception());
@@ -4206,7 +4207,7 @@ private:
   /// The slot is reset to `nullptr` after the rethrow so the caller's stack
   /// frame can unwind without leaking the heap-allocated exception_ptr.
   template <class State>
-  [[gnu::always_inline]] static void rethrowIfCaptured(State &state) {
+  [[CITOR_ALWAYS_INLINE]] static void rethrowIfCaptured(State &state) {
     auto *eptr = state.firstException.load(std::memory_order_acquire);
     if (eptr != nullptr) [[unlikely]] {
       const std::exception_ptr captured = *eptr;
@@ -5385,7 +5386,7 @@ private:
   /// to the producer's own scope; peer-stolen tasks still use
   /// `runOneTaskImpl<HasToken>` to keep the cross-thread atomic.
   template <bool HasToken>
-  [[gnu::always_inline]] static void
+  [[CITOR_ALWAYS_INLINE]] static void
   runOneTaskOwn(detail::Task &task) noexcept {
     detail::ForkJoinState &state = *task.state;
     if (state.forkJoinCancelled.load(std::memory_order_acquire) != 0U ||
@@ -5683,7 +5684,7 @@ private:
 
   /// CAS the lock word from free (0) to held (kHeldBit). Returns true on
   /// success.
-  [[nodiscard, gnu::always_inline]] bool dispatchGateTryLock() noexcept {
+  [[nodiscard, CITOR_ALWAYS_INLINE]] bool dispatchGateTryLock() noexcept {
     std::uint32_t expected = 0U;
     return m_dispatchMutex.compare_exchange_strong(expected, kHeldBit,
                                                    std::memory_order_acquire,
@@ -5748,15 +5749,15 @@ private:
   }
 #else
   /// Try-lock peer on Linux: forwards to `std::mutex::try_lock`.
-  [[nodiscard, gnu::always_inline]] bool dispatchGateTryLock() noexcept {
+  [[nodiscard, CITOR_ALWAYS_INLINE]] bool dispatchGateTryLock() noexcept {
     return m_dispatchMutex.try_lock();
   }
   /// Lock peer on Linux: forwards to `std::mutex::lock`.
-  [[gnu::always_inline]] void dispatchGateLock() noexcept {
+  [[CITOR_ALWAYS_INLINE]] void dispatchGateLock() noexcept {
     m_dispatchMutex.lock();
   }
   /// Unlock peer on Linux: forwards to `std::mutex::unlock`.
-  [[gnu::always_inline]] void dispatchGateUnlock() noexcept {
+  [[CITOR_ALWAYS_INLINE]] void dispatchGateUnlock() noexcept {
     m_dispatchMutex.unlock();
   }
 #endif
@@ -5904,7 +5905,7 @@ private:
   /// `JobDescriptor`. Each pending worker's mailbox is acquire-loaded; the
   /// matching ack-side `fetch_or(kAckedBit, release)` orders the worker's
   /// prior desc reads before the producer's subsequent writes.
-  [[gnu::always_inline]] void drainColdStampedAcks() noexcept {
+  [[CITOR_ALWAYS_INLINE]] void drainColdStampedAcks() noexcept {
     std::uint64_t mask = m_coldStampedMask.load(std::memory_order_acquire);
     if (mask == 0U) [[likely]] {
       return;
@@ -5964,7 +5965,7 @@ private:
   /// wrapping `fn` so workers can drive their share. This entry assumes
   /// `BalanceV == StaticUniform`.
   template <class HintsT, class FOp>
-  [[gnu::always_inline]] void
+  [[CITOR_ALWAYS_INLINE]] void
   dispatchOneStaticTypedSlot0Hinted(detail::JobDescriptor &desc, FOp &fn,
                                     bool reuseHint = false) {
     // Pass the constexpr priority directly; avoids the desc.priority load on
@@ -5979,7 +5980,7 @@ private:
   /// rank-claim CAS and the atomic-tail counter; each rank walks its
   /// `contiguousRankBlockSpan`. Used by the parallel reducer engine.
   template <class HintsT, class FOp>
-  [[gnu::always_inline]] void
+  [[CITOR_ALWAYS_INLINE]] void
   dispatchOneStaticContiguousTypedSlot0Hinted(detail::JobDescriptor &desc,
                                               FOp &fn, bool reuseHint = false) {
     const DispatchLease lease(*this, HintsT::priority);
@@ -5993,7 +5994,7 @@ private:
   /// `dispatchOneStaticTypedSlot0Hinted` for `Balance::DynamicChunked`
   /// callers.
   template <class HintsT, class FOp>
-  [[gnu::always_inline]] void
+  [[CITOR_ALWAYS_INLINE]] void
   dispatchOneDynamicTypedSlot0Hinted(detail::JobDescriptor &desc, FOp &fn,
                                      bool reuseHint = false) {
     const DispatchLease lease(*this, HintsT::priority);
@@ -6026,7 +6027,7 @@ private:
   /// selects the static-contiguous worker path.
   template <Balance BalanceV, class Slot0Body = std::nullptr_t,
             class Slot0Hints = void, bool ContiguousRank = false>
-  [[gnu::always_inline]] void
+  [[CITOR_ALWAYS_INLINE]] void
   dispatchOneStaticLockedBody(detail::JobDescriptor &desc,
                               bool lowLatencyActive, Slot0Body *slot0 = nullptr,
                               bool reuseHint = false) {
