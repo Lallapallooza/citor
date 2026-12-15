@@ -8,6 +8,7 @@
 // This header carries the dynamic-balance spelling of the typed slot-0 entry.
 // Everything else lives in `dispatch_static.h`.
 
+#include "citor/detail/attributes.h"
 #include "citor/detail/dispatch_static.h"
 
 namespace citor::detail {
@@ -16,9 +17,9 @@ namespace citor::detail {
 /// `runStaticPartitionTyped`; both alias `runPartitionTyped<B>` parameterized
 /// by balance.
 template <class FOp>
-[[gnu::always_inline]] inline void runDynamicCounterTyped(JobDescriptor &desc,
-                                                          std::uint32_t rank,
-                                                          FOp &fn) noexcept {
+[[CITOR_ALWAYS_INLINE]] inline void runDynamicCounterTyped(JobDescriptor &desc,
+                                                           std::uint32_t rank,
+                                                           FOp &fn) noexcept {
   runPartitionTyped<Balance::DynamicChunked>(desc, rank, fn);
 }
 

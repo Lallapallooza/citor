@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <utility>
 
+#include "citor/detail/attributes.h"
 #include "citor/detail/cpu_relax.h"
 #include "citor/hints.h"
 
@@ -76,7 +77,7 @@ struct alignas(kCacheLine) LookbackTile {
 /// to the caller, which the engine catches in `runInclusiveScanLookback`
 /// and surfaces through `firstException`.
 template <class T, class PrefixFn>
-[[gnu::always_inline]] inline T
+[[CITOR_ALWAYS_INLINE]] inline T
 lookbackWalk(LookbackTile<T> *tiles, std::uint32_t myTile, T identity,
              PrefixFn &&prefix) noexcept(noexcept(prefix(std::declval<T>(),
                                                          std::declval<T>()))) {
