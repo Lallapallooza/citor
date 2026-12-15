@@ -5010,6 +5010,9 @@ inline Topology detectTopology() {
   // per-CPU sibling mapping while walking sysfs so callers can route
   // slot 1 to the producer's SMT sibling without re-reading sysfs.
   std::vector<bool> consumed(topo.logicalCount, false);
+  // Set once any sysfs CPU list is readable. Stays false on hosts with no
+  // sysfs at all (macOS, BSDs, sandboxes that hide `/sys`).
+  bool sysfsSeen = false;
   for (const std::uint32_t cpu : allowed) {
     if (cpu >= consumed.size() || consumed[cpu]) {
       continue;
@@ -5021,6 +5024,7 @@ inline Topology detectTopology() {
                                      std::to_string(cpu) +
                                      "/topology/thread_siblings_list";
     const std::vector<std::uint32_t> siblings = readCpuList(siblingsPath);
+    sysfsSeen = sysfsSeen || !siblings.empty();
     for (const std::uint32_t sib : siblings) {
       if (sib < consumed.size()) {
         consumed[sib] = true;
@@ -5060,9 +5064,17 @@ inline Topology detectTopology() {
                                std::to_string(cpu) +
                                "/cache/index3/shared_cpu_list";
     std::vector<std::uint32_t> shared = readCpuList(l3Path);
+    sysfsSeen = sysfsSeen || !shared.empty();
     if (shared.empty()) {
-      // Either sysfs is absent or this CPU has no L3; emit a singleton group.
-      shared.push_back(cpu);
+      if (sysfsSeen) {
+        // sysfs is present but this CPU has no L3; emit a singleton group.
+        shared.push_back(cpu);
+      } else {
+        // No sysfs at all, so there is no cache topology to group by: every
+        // physical core joins one synthetic CCD. Singleton groups here would
+        // make `PoolGroup` build one single-thread arena per CPU.
+        shared = topo.physicalCores;
+      }
     }
 
     std::vector<std::uint32_t> physicalInGroup;
