@@ -37,7 +37,6 @@ TEST(SubmitDetachedLifecycle,
   ASSERT_NE(captured, nullptr);
   try {
     std::rethrow_exception(captured);
-    FAIL() << "rethrow_exception did not throw";
   } catch (const std::runtime_error &e) {
     EXPECT_STREQ(e.what(), "detached body threw");
   } catch (...) {
